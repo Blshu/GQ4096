@@ -1,11 +1,23 @@
 [package]
-name = "gq-4096"
-version = "2.0.0"
+name = "dq4096"
+version = "2.2.0"
 edition = "2021"
-description = "Experimental 4096-bit Post-Quantum Multivariate Quadratic (UOV 160:96) Cryptosystem & Signature Engine in zero-dependency Rust"
+authors = ["Blshu"]
 license = "MIT"
+description = "GQ-4096 v2.2 Post-Quantum 4096-bit UOV(176:80) Cryptosystem & Signature Library"
+
+[lib]
+name = "dqlib"
+path = "src/lib.rs"
+
+[[bin]]
+name = "gq4096"
+path = "src/main.rs"
+
+[dependencies]
 
 [profile.release]
 opt-level = 3
-lto = true
+lto = "fat"
 codegen-units = 1
+panic = "abort"
