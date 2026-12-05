@@ -1,6 +1,6 @@
 use std::convert::TryInto;
 use std::fmt;
-use std::fs::{self, File};
+use std::fs::File;
 use std::io::{self, BufReader, BufWriter, Read, Write};
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -97,63 +97,116 @@ fn os_random_bytes(out: &mut [u8]) {
             return;
         }
     }
-    let mut seed = SystemTime::now()
+    let mut seed = [0u8; 32];
+    let t = SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos() as u64)
-        .unwrap_or(0x9E37_79B9_7F4A_7C15);
-    seed ^= (out.as_ptr() as u64).rotate_left(17);
-    let mut rng = Rng::from_seed(seed);
-    for chunk in out.chunks_mut(8) {
-        let r = rng.next_u64().to_le_bytes();
-        chunk.copy_from_slice(&r[..chunk.len()]);
-    }
+        .map(|d| d.as_nanos())
+        .unwrap_or(0x9E37_79B9_7F4A_7C15_1234_5678_9ABC_DEF0);
+    seed[..16].copy_from_slice(&t.to_le_bytes());
+    seed[16..24].copy_from_slice(&(out.as_ptr() as u64).to_le_bytes());
+    seed[24..32].copy_from_slice(&(std::process::id() as u64).to_le_bytes());
+
+    let mut rng = ChaCha20Rng::from_seed(&seed);
+    rng.fill_bytes(out);
 }
 
-struct Rng {
-    s: [u64; 4],
+struct ChaCha20Rng {
+    state: [u32; 16],
+    buffer: [u8; 64],
+    buf_idx: usize,
 }
 
-impl Rng {
-    fn from_seed(seed: u64) -> Self {
-        let mut z = seed;
-        let mut s = [0u64; 4];
-        for slot in &mut s {
-            z = z.wrapping_add(0x9E3779B97F4A7C15);
-            let mut x = z;
-            x = (x ^ (x >> 30)).wrapping_mul(0xBF58476D1CE4E5B9);
-            x = (x ^ (x >> 27)).wrapping_mul(0x94D049BB133111EB);
-            *slot = x ^ (x >> 31);
-        }
-        Self { s }
-    }
+impl ChaCha20Rng {
+    /// 256비트(32바이트) 시드로부터 ChaCha20 상태 초기화 (RFC 8439 Section 2.3)
+    fn from_seed(seed: &[u8; 32]) -> Self {
+        let mut state = [0u32; 16];
+        // "expand 32-byte k" 상수
+        state[0] = 0x6170_7865;
+        state[1] = 0x3320_646e;
+        state[2] = 0x7962_2d32;
+        state[3] = 0x6b20_6574;
 
-    fn from_salt(salt: &[u8; 32]) -> Self {
-        let mut s = [0u64; 4];
-        for i in 0..4 {
-            s[i] = u64::from_le_bytes(salt[i * 8..(i + 1) * 8].try_into().unwrap());
+        // 256-bit 키 (words 4..11)
+        for i in 0..8 {
+            state[4 + i] = u32::from_le_bytes(seed[i * 4..(i + 1) * 4].try_into().unwrap());
         }
-        if s == [0; 4] {
-            s[0] = 0x1;
+        // 32-bit 블록 카운터 (word 12) + 96-bit 논스 (words 13..15) = 0
+        state[12] = 0;
+        state[13] = 0;
+        state[14] = 0;
+        state[15] = 0;
+
+        Self {
+            state,
+            buffer: [0u8; 64],
+            buf_idx: 64, // 첫 호출 시 즉시 블록 생성 트리거
         }
-        Self { s }
     }
 
     #[inline(always)]
-    fn next_u64(&mut self) -> u64 {
-        let res = (self.s[1].wrapping_mul(5)).rotate_left(7).wrapping_mul(9);
-        let t = self.s[1] << 17;
-        self.s[2] ^= self.s[0];
-        self.s[3] ^= self.s[1];
-        self.s[1] ^= self.s[2];
-        self.s[0] ^= self.s[3];
-        self.s[2] ^= t;
-        self.s[3] = self.s[3].rotate_left(45);
-        res
+    fn quarter_round(x: &mut [u32; 16], a: usize, b: usize, c: usize, d: usize) {
+        x[a] = x[a].wrapping_add(x[b]);
+        x[d] = (x[d] ^ x[a]).rotate_left(16);
+        x[c] = x[c].wrapping_add(x[d]);
+        x[b] = (x[b] ^ x[c]).rotate_left(12);
+        x[a] = x[a].wrapping_add(x[b]);
+        x[d] = (x[d] ^ x[a]).rotate_left(8);
+        x[c] = x[c].wrapping_add(x[d]);
+        x[b] = (x[b] ^ x[c]).rotate_left(7);
+    }
+
+    fn refill(&mut self) {
+        let mut x = self.state;
+        // 20 rounds (10 double-rounds)
+        for _ in 0..10 {
+            // Column rounds
+            Self::quarter_round(&mut x, 0, 4, 8, 12);
+            Self::quarter_round(&mut x, 1, 5, 9, 13);
+            Self::quarter_round(&mut x, 2, 6, 10, 14);
+            Self::quarter_round(&mut x, 3, 7, 11, 15);
+            // Diagonal rounds
+            Self::quarter_round(&mut x, 0, 5, 10, 15);
+            Self::quarter_round(&mut x, 1, 6, 11, 12);
+            Self::quarter_round(&mut x, 2, 7, 8, 13);
+            Self::quarter_round(&mut x, 3, 4, 9, 14);
+        }
+
+        for i in 0..16 {
+            let word = x[i].wrapping_add(self.state[i]);
+            self.buffer[i * 4..(i + 1) * 4].copy_from_slice(&word.to_le_bytes());
+        }
+        // 블록 카운터 증가
+        self.state[12] = self.state[12].wrapping_add(1);
+        self.buf_idx = 0;
+    }
+
+    fn fill_bytes(&mut self, out: &mut [u8]) {
+        let mut offset = 0;
+        while offset < out.len() {
+            if self.buf_idx == 64 {
+                self.refill();
+            }
+            let take = (64 - self.buf_idx).min(out.len() - offset);
+            out[offset..offset + take].copy_from_slice(&self.buffer[self.buf_idx..self.buf_idx + take]);
+            self.buf_idx += take;
+            offset += take;
+        }
     }
 
     #[inline(always)]
     fn next_u16(&mut self) -> u16 {
-        (self.next_u64() >> 48) as u16
+        let mut b = [0u8; 2];
+        self.fill_bytes(&mut b);
+        u16::from_le_bytes(b)
+    }
+    #[cfg(test)]
+    fn with_counter_and_nonce(seed: &[u8; 32], counter: u32, nonce: &[u8; 12]) -> Self {
+        let mut rng = Self::from_seed(seed);
+        rng.state[12] = counter;
+        for i in 0..3 {
+            rng.state[13 + i] = u32::from_le_bytes(nonce[i * 4..(i + 1) * 4].try_into().unwrap());
+        }
+        rng
     }
 }
 
@@ -171,7 +224,7 @@ fn mat_vec_mul_ct(mat: &[u16], vec: &[u16; N]) -> [u16; N] {
     out
 }
 
-fn random_invertible_matrix(rng: &mut Rng) -> (Vec<u16>, Vec<u16>) {
+fn random_invertible_matrix(rng: &mut ChaCha20Rng) -> (Vec<u16>, Vec<u16>) {
     loop {
         let mut m = vec![0u16; N * N];
         let mut aug = vec![0u16; N * 2 * N];
@@ -345,10 +398,9 @@ impl Gq4096Engine {
 
     /// 4096비트 UOV(176:80) 공개키/개인키 쌍 생성
     pub fn keygen(&self) -> (PublicKey, PrivateKey) {
-        let mut seed_bytes = [0u8; 8];
+        let mut seed_bytes = [0u8; 32];
         os_random_bytes(&mut seed_bytes);
-        let mut rng = Rng::from_seed(u64::from_le_bytes(seed_bytes));
-
+        let mut rng = ChaCha20Rng::from_seed(&seed_bytes);
         let (s, s_inv) = random_invertible_matrix(&mut rng);
         let (t, t_inv) = random_invertible_matrix(&mut rng);
         let mut c_s = [0u16; N];
@@ -648,12 +700,11 @@ impl Gq4096Engine {
         sponge_hash_blocks(&salt, &raw_block[body_start..], &mut mac);
         raw_block[SALT_BYTES..body_start].copy_from_slice(&mac);
 
-        let mut mask_rng = Rng::from_salt(&salt);
-        for chunk in raw_block[SALT_BYTES..].chunks_mut(8) {
-            let m = mask_rng.next_u64().to_le_bytes();
-            for (b, &mb) in chunk.iter_mut().zip(m.iter()) {
-                *b ^= mb;
-            }
+        let mut mask_rng = ChaCha20Rng::from_seed(&salt);
+        let mut keystream = [0u8; BLOCK_BYTES - SALT_BYTES]; // 480 bytes
+        mask_rng.fill_bytes(&mut keystream);
+        for (b, &kb) in raw_block[SALT_BYTES..].iter_mut().zip(keystream.iter()) {
+            *b ^= kb;
         }
 
         let m_vec = bytes_to_block(&raw_block);
@@ -670,12 +721,11 @@ impl Gq4096Engine {
         let mut salt = [0u8; SALT_BYTES];
         salt.copy_from_slice(&raw_block[..SALT_BYTES]);
 
-        let mut mask_rng = Rng::from_salt(&salt);
-        for chunk in raw_block[SALT_BYTES..].chunks_mut(8) {
-            let m = mask_rng.next_u64().to_le_bytes();
-            for (b, &mb) in chunk.iter_mut().zip(m.iter()) {
-                *b ^= mb;
-            }
+        let mut mask_rng = ChaCha20Rng::from_seed(&salt);
+        let mut keystream = [0u8; BLOCK_BYTES - SALT_BYTES]; // 480 bytes
+        mask_rng.fill_bytes(&mut keystream);
+        for (b, &kb) in raw_block[SALT_BYTES..].iter_mut().zip(keystream.iter()) {
+            *b ^= kb;
         }
 
         let body_start = SALT_BYTES + MAC_BYTES;
@@ -1002,5 +1052,67 @@ mod tests {
 
         let sig = engine.sign(&sk, msg);
         assert!(engine.verify(&pk, msg, &sig));
+    }
+    #[test]
+    fn rfc8439_official_test_vectors() {
+        let key: [u8; 32] = [
+            0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07,
+            0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f,
+            0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17,
+            0x18, 0x19, 0x1a, 0x1b, 0x1c, 0x1d, 0x1e, 0x1f,
+        ];
+
+        // 1. RFC 8439 Section 2.3.2 (nonce[3] = 0x09)
+        let nonce_232: [u8; 12] = [
+            0x00, 0x00, 0x00, 0x09,
+            0x00, 0x00, 0x00, 0x4a,
+            0x00, 0x00, 0x00, 0x00,
+        ];
+        let expected_block: [u8; 64] = [
+            0x10, 0xf1, 0xe7, 0xe4, 0xd1, 0x3b, 0x59, 0x15,
+            0x50, 0x0f, 0xdd, 0x1f, 0xa3, 0x20, 0x71, 0xc4,
+            0xc7, 0xd1, 0xf4, 0xc7, 0x33, 0xc0, 0x68, 0x03,
+            0x04, 0x22, 0xaa, 0x9a, 0xc3, 0xd4, 0x6c, 0x4e,
+            0xd2, 0x82, 0x64, 0x46, 0x07, 0x9f, 0xaa, 0x09,
+            0x14, 0xc2, 0xd7, 0x05, 0xd9, 0x8b, 0x02, 0xa2,
+            0xb5, 0x12, 0x9c, 0xd1, 0xde, 0x16, 0x4e, 0xb9,
+            0xcb, 0xd0, 0x83, 0xe8, 0xa2, 0x50, 0x3c, 0x4e,
+        ];
+
+        let mut rng = ChaCha20Rng::with_counter_and_nonce(&key, 1, &nonce_232);
+        let mut actual_block = [0u8; 64];
+        rng.fill_bytes(&mut actual_block);
+        assert_eq!(actual_block, expected_block, "RFC 8439 Section 2.3.2 keystream mismatch");
+
+        // 2. RFC 8439 Section 2.4.2 (nonce[3] = 0x00)
+        let nonce_242: [u8; 12] = [
+            0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x4a,
+            0x00, 0x00, 0x00, 0x00,
+        ];
+        let plaintext = b"Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it.";
+        let expected_ciphertext: [u8; 114] = [
+            0x6e, 0x2e, 0x35, 0x9a, 0x25, 0x68, 0xf9, 0x80,
+            0x41, 0xba, 0x07, 0x28, 0xdd, 0x0d, 0x69, 0x81,
+            0xe9, 0x7e, 0x7a, 0xec, 0x1d, 0x43, 0x60, 0xc2,
+            0x0a, 0x27, 0xaf, 0xcc, 0xfd, 0x9f, 0xae, 0x0b,
+            0xf9, 0x1b, 0x65, 0xc5, 0x52, 0x47, 0x33, 0xab,
+            0x8f, 0x59, 0x3d, 0xab, 0xcd, 0x62, 0xb3, 0x57,
+            0x16, 0x39, 0xd6, 0x24, 0xe6, 0x51, 0x52, 0xab,
+            0x8f, 0x53, 0x0c, 0x35, 0x9f, 0x08, 0x61, 0xd8,
+            0x07, 0xca, 0x0d, 0xbf, 0x50, 0x0d, 0x6a, 0x61,
+            0x56, 0xa3, 0x8e, 0x08, 0x8a, 0x22, 0xb6, 0x5e,
+            0x52, 0xbc, 0x51, 0x4d, 0x16, 0xcc, 0xf8, 0x06,
+            0x81, 0x8c, 0xe9, 0x1a, 0xb7, 0x79, 0x37, 0x36,
+            0x5a, 0xf9, 0x0b, 0xbf, 0x74, 0xa3, 0x5b, 0xe6,
+            0xb4, 0x0b, 0x8e, 0xed, 0xf2, 0x78, 0x5e, 0x42,
+            0x87, 0x4d,
+        ];
+
+        let mut stream_rng = ChaCha20Rng::with_counter_and_nonce(&key, 1, &nonce_242);
+        let mut ks = vec![0u8; plaintext.len()];
+        stream_rng.fill_bytes(&mut ks);
+        let ciphertext: Vec<u8> = plaintext.iter().zip(ks.iter()).map(|(&p, &k)| p ^ k).collect();
+        assert_eq!(ciphertext.as_slice(), &expected_ciphertext[..], "RFC 8439 Section 2.4.2 ciphertext mismatch");
     }
 }
