@@ -63,6 +63,66 @@ rustc --edition 2021 -C opt-level=3 -C target-cpu=native src/main.rs -o gq4096
 # 5. 전자서명 유효성 검증
 ./gq4096 verify alice.gqpub document.pdf document.gqsig
 ```
+---
+
+## 📦 Rust 라이브러리 (`dqlib`) 사용법
+
+이 프로젝트는 CLI 바이너리(`gq4096`)뿐만 아니라 외부 Rust 프로젝트에서 직접 호출할 수 있는 순수 Rust 크레이트 **`dqlib`**를 함께 제공합니다.
+
+### 1. `Cargo.toml` 의존성 연결
+사용하려는 프로젝트의 `Cargo.toml`에 Git 리포지토리 경로를 추가하세요:
+
+```toml
+[dependencies]
+dqlib = { git = "[https://github.com/Blshu/DQ4096.git](https://github.com/Blshu/DQ4096.git)", tag = "v2.2.0" }
+# 최신 main 브랜치를 바로 추적하려면 tag 대신 branch = "main" 사용
+```
+
+### 2. 기본 암·복호화 및 전자서명 예제
+
+```rust
+use dqlib::{DqError, Gq4096Engine, PrivateKey, PublicKey};
+
+fn main() -> Result<(), DqError> {
+    let engine = Gq4096Engine::new();
+
+    // 1. 4096비트 UOV(176:80) 키 쌍 생성
+    let (pk, sk) = engine.keygen();
+
+    // 2. 메모리 버퍼(바이트 슬라이스) 기반 IND-CCA2 암·복호화
+    let plaintext = b"Hello from dqlib post-quantum engine!";
+    let ciphertext = engine.encrypt_bytes(&pk, plaintext);
+    let recovered = engine.decrypt_bytes(&sk, &ciphertext)?;
+    assert_eq!(plaintext.as_slice(), recovered.as_slice());
+
+    // 3. 전자서명 생성 (528 bytes) 및 공개키 검증
+    let signature = engine.sign(&sk, plaintext);
+    assert!(engine.verify(&pk, plaintext, &signature));
+
+    // 4. 키 바이너리 직렬화 (메모리 Vec<u8> 및 파일 저장/로드)
+    let pk_bytes = pk.to_bytes();
+    let restored_pk = PublicKey::from_bytes(&pk_bytes)?;
+    assert!(engine.verify(&restored_pk, plaintext, &signature));
+
+    pk.save_to_file("alice.gqpub")?;
+    sk.save_to_file("alice.gqpriv")?;
+    let _loaded_sk = PrivateKey::load_from_file("alice.gqpriv")?;
+
+    Ok(())
+}
+```
+
+## 주요 공개 API 요약
+
+    엔진 (Gq4096Engine): keygen(), encrypt_bytes(), decrypt_bytes(), encrypt_block(), decrypt_block(), sign(), verify()
+
+    키 직렬화 (PublicKey / PrivateKey): to_bytes(), from_bytes(), save_to_file(), load_from_file()
+
+    에러 처리 (DqError): IntegrityFailure(block_idx) (128-bit MAC 변조 감지), MismatchedParams, InvalidHeader, TruncatedData
+
+
+---
+
 
 ## 🎯 CrackMe 챌린지 (Cryptanalysis Challenge)
 
