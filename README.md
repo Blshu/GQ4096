@@ -1,5 +1,9 @@
+[![GQ-4096 Rust CI](https://github.com/Blshu/DQ4096/actions/workflows/rust.yml/badge.svg?branch=main)](https://github.com/Blshu/DQ4096/actions/workflows/rust.yml)
+![Rust](https://img.shields.io/badge/rust-stable-orange.svg?logo=rust)
+![Zero Dependencies](https://img.shields.io/badge/dependencies-zero-brightgreen.svg)
+![CSPRNG](https://img.shields.io/badge/CSPRNG-RFC%208439%20ChaCha20-blue.svg)
+[![Whitepaper](https://img.shields.io/badge/Whitepaper-PDF-red.svg)](docs/GQ4096_Whitepaper.pdf)
 # GQ-4096 (v2.2)
-
 **Galois Quadratic Trapdoor Cryptosystem & Post-Quantum Signature Engine (4096-bit)**
 
 초등학생이 만든 외부 의존성(Zero-Dependency) 없이 순수 Rust 표준 라이브러리만으로 바닥부터 구현한 **4096비트 다변수 이차식(Multivariate Quadratic) 비대칭 암호화 및 양자내성 전자서명 엔진**입니다. 유한체 $\mathbb{F}_{2^{16}}$ 위의 불균형 Oil-Vinegar(**UOV 176:80**) 트랩도어 구조를 기반으로 설계되었습니다.
