@@ -1,0 +1,11 @@
+[package]
+name = "gq-4096"
+version = "2.0.0"
+edition = "2021"
+description = "Experimental 4096-bit Post-Quantum Multivariate Quadratic (UOV 160:96) Cryptosystem & Signature Engine in zero-dependency Rust"
+license = "MIT"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
