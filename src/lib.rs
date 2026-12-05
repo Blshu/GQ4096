@@ -13,9 +13,9 @@ pub const N: usize = VINEGAR + OIL; // 256
 pub const PACKED_QUAD_PER_EQ: usize = N * (N + 1) / 2; // 32,896
 
 pub const BLOCK_BYTES: usize = N * 2; // 512 bytes (4096 bits)
-pub const SALT_BYTES: usize = 32;     // 256-bit random salt
-pub const MAC_BYTES: usize = 16;      // 128-bit authentication tag (IND-CCA2)
-pub const LEN_BYTES: usize = 2;       // u16 payload length
+pub const SALT_BYTES: usize = 32; // 256-bit random salt
+pub const MAC_BYTES: usize = 16; // 128-bit authentication tag (IND-CCA2)
+pub const LEN_BYTES: usize = 2; // u16 payload length
 pub const MAX_PAYLOAD_BYTES: usize = BLOCK_BYTES - SALT_BYTES - MAC_BYTES - LEN_BYTES; // 462 bytes
 pub const SIGNATURE_BYTES: usize = 16 + BLOCK_BYTES; // 528 bytes
 
@@ -46,7 +46,10 @@ impl fmt::Display for DqError {
                 write!(f, "Block #{blk} failed MAC authentication or decryption")
             }
             DqError::InvalidSignatureLength => {
-                write!(f, "Invalid signature size (expected {SIGNATURE_BYTES} bytes)")
+                write!(
+                    f,
+                    "Invalid signature size (expected {SIGNATURE_BYTES} bytes)"
+                )
             }
             DqError::TrapdoorSolveFailed => write!(f, "Failed to solve Oil linear system"),
         }
@@ -187,7 +190,8 @@ impl ChaCha20Rng {
                 self.refill();
             }
             let take = (64 - self.buf_idx).min(out.len() - offset);
-            out[offset..offset + take].copy_from_slice(&self.buffer[self.buf_idx..self.buf_idx + take]);
+            out[offset..offset + take]
+                .copy_from_slice(&self.buffer[self.buf_idx..self.buf_idx + take]);
             self.buf_idx += take;
             offset += take;
         }
@@ -289,8 +293,8 @@ fn random_invertible_matrix(rng: &mut ChaCha20Rng) -> (Vec<u16>, Vec<u16>) {
 fn solve_oil_system_ct(a_mat: &mut [[u16; OIL]; OIL], rhs: &mut [u16; OIL]) -> Option<[u16; OIL]> {
     for col in 0..OIL {
         let mut pivot = None;
-        for r in col..OIL {
-            if a_mat[r][col] != 0 {
+        for (r, row) in a_mat.iter().enumerate().take(OIL).skip(col) {
+            if row[col] != 0 {
                 pivot = Some(r);
                 break;
             }
@@ -301,8 +305,8 @@ fn solve_oil_system_ct(a_mat: &mut [[u16; OIL]; OIL], rhs: &mut [u16; OIL]) -> O
             rhs.swap(col, p);
         }
         let inv_p = gf_inv_ct(a_mat[col][col]);
-        for c in col..OIL {
-            a_mat[col][c] = gf_mul_ct(a_mat[col][c], inv_p);
+        for cell in a_mat[col].iter_mut().take(OIL).skip(col) {
+            *cell = gf_mul_ct(*cell, inv_p);
         }
         rhs[col] = gf_mul_ct(rhs[col], inv_p);
 
@@ -337,8 +341,7 @@ pub fn sponge_hash_blocks(salt: &[u8], data: &[u8], out_bytes: &mut [u8]) {
             for i in 0..8 {
                 let next = st[(i + 1) & 7];
                 let prev = st[(i + 7) & 7];
-                st[i] = st[i]
-                    .wrapping_add(next.rotate_left(((i * 7 + 3) % 64) as u32))
+                st[i] = st[i].wrapping_add(next.rotate_left(((i * 7 + 3) % 64) as u32))
                     ^ prev.rotate_right(((i * 11 + 5) % 64) as u32)
                     ^ (r.wrapping_mul(0x9E37_79B9_7F4A_7C15).wrapping_add(i as u64));
             }
@@ -472,15 +475,18 @@ impl Gq4096Engine {
         let mut g_lin = vec![0u16; N * N];
         let mut g_quad = vec![0u16; N * N * N];
 
-        let n_threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
-        let chunk_size = (N + n_threads - 1) / n_threads;
+        let n_threads = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(4);
+        let chunk_size = N.div_ceil(n_threads);
 
         std::thread::scope(|scope| {
             let gc_chunks = g_const.chunks_mut(chunk_size);
             let gl_chunks = g_lin.chunks_mut(chunk_size * N);
             let gq_chunks = g_quad.chunks_mut(chunk_size * N * N);
 
-            for (t_idx, ((gc_c, gl_c), gq_c)) in gc_chunks.zip(gl_chunks).zip(gq_chunks).enumerate() {
+            for (t_idx, ((gc_c, gl_c), gq_c)) in gc_chunks.zip(gl_chunks).zip(gq_chunks).enumerate()
+            {
                 let start_eq = t_idx * chunk_size;
                 let s_ref = &s;
                 let f_l_ref = &f_l;
@@ -538,7 +544,8 @@ impl Gq4096Engine {
                                 let sai = s_row[i];
                                 q_out[i * N + i] ^= gf_mul_ct(sai, m_row[i]);
                                 for j in (i + 1)..N {
-                                    let val = gf_mul_ct(sai, m_row[j]) ^ gf_mul_ct(s_row[j], m_row[i]);
+                                    let val =
+                                        gf_mul_ct(sai, m_row[j]) ^ gf_mul_ct(s_row[j], m_row[i]);
                                     q_out[i * N + j] ^= val;
                                 }
                             }
@@ -557,7 +564,8 @@ impl Gq4096Engine {
             let lt_chunks = lin_term.chunks_mut(chunk_size * N);
             let qt_chunks = quad_term.chunks_mut(chunk_size * PACKED_QUAD_PER_EQ);
 
-            for (t_idx, ((ct_c, lt_c), qt_c)) in ct_chunks.zip(lt_chunks).zip(qt_chunks).enumerate() {
+            for (t_idx, ((ct_c, lt_c), qt_c)) in ct_chunks.zip(lt_chunks).zip(qt_chunks).enumerate()
+            {
                 let start_out = t_idx * chunk_size;
                 let t_ref = &t;
                 let gc_ref = &g_const;
@@ -568,7 +576,8 @@ impl Gq4096Engine {
                     for local_out in 0..ct_c.len() {
                         let out_eq = start_out + local_out;
                         let l_dst = &mut lt_c[local_out * N..(local_out + 1) * N];
-                        let q_dst = &mut qt_c[local_out * PACKED_QUAD_PER_EQ..(local_out + 1) * PACKED_QUAD_PER_EQ];
+                        let q_dst = &mut qt_c
+                            [local_out * PACKED_QUAD_PER_EQ..(local_out + 1) * PACKED_QUAD_PER_EQ];
 
                         for in_eq in 0..N {
                             let t_val = t_ref[out_eq * N + in_eq];
@@ -581,8 +590,8 @@ impl Gq4096Engine {
                             let mut packed_idx = 0;
                             for i in 0..N {
                                 let src_row = &gq_ref[gq_base + i * N..gq_base + (i + 1) * N];
-                                for j in i..N {
-                                    q_dst[packed_idx] ^= gf_mul_ct(t_val, src_row[j]);
+                                for &val in src_row.iter().take(N).skip(i) {
+                                    q_dst[packed_idx] ^= gf_mul_ct(t_val, val);
                                     packed_idx += 1;
                                 }
                             }
@@ -593,8 +602,21 @@ impl Gq4096Engine {
         });
 
         (
-            PublicKey { const_term, lin_term, quad_term },
-            PrivateKey { s_inv, c_s, t_inv, c_t, f_v_quad, f_vv, f_vo, f_lin },
+            PublicKey {
+                const_term,
+                lin_term,
+                quad_term,
+            },
+            PrivateKey {
+                s_inv,
+                c_s,
+                t_inv,
+                c_t,
+                f_v_quad,
+                f_vv,
+                f_vo,
+                f_lin,
+            },
         )
     }
 
@@ -603,8 +625,8 @@ impl Gq4096Engine {
         let mut monomials = Vec::with_capacity(PACKED_QUAD_PER_EQ);
         for i in 0..N {
             let mi = m[i];
-            for j in i..N {
-                monomials.push(gf_mul_ct(mi, m[j]));
+            for &mj in m.iter().take(N).skip(i) {
+                monomials.push(gf_mul_ct(mi, mj));
             }
         }
 
@@ -670,8 +692,8 @@ impl Gq4096Engine {
             }
         }
 
-        let oil_vars = solve_oil_system_ct(&mut a_mat, &mut rhs)
-            .ok_or(DqError::TrapdoorSolveFailed)?;
+        let oil_vars =
+            solve_oil_system_ct(&mut a_mat, &mut rhs).ok_or(DqError::TrapdoorSolveFailed)?;
         u[VINEGAR..N].copy_from_slice(&oil_vars);
 
         let mut u_shifted = [0u16; N];
@@ -713,7 +735,11 @@ impl Gq4096Engine {
     }
 
     /// 단일 블록 복호화 및 MAC 인증
-    pub fn decrypt_block(&self, sk: &PrivateKey, cipher_bytes: &[u8; BLOCK_BYTES]) -> Result<Vec<u8>, DqError> {
+    pub fn decrypt_block(
+        &self,
+        sk: &PrivateKey,
+        cipher_bytes: &[u8; BLOCK_BYTES],
+    ) -> Result<Vec<u8>, DqError> {
         let c_vec = bytes_to_block(cipher_bytes);
         let m_vec = self.decrypt_raw_block(sk, &c_vec)?;
         let mut raw_block = block_to_bytes(&m_vec);
@@ -771,7 +797,9 @@ impl Gq4096Engine {
             return Err(DqError::TruncatedData);
         }
         if &ciphertext[..8] != FILE_MAGIC {
-            return Err(DqError::InvalidHeader("Invalid GQ-4096 v2.2 ciphertext header"));
+            return Err(DqError::InvalidHeader(
+                "Invalid GQ-4096 v2.2 ciphertext header",
+            ));
         }
         let block_count = u64::from_le_bytes(ciphertext[8..16].try_into().unwrap()) as usize;
         let expected_len = 16usize
@@ -784,9 +812,8 @@ impl Gq4096Engine {
         let mut recovered = Vec::with_capacity(block_count * MAX_PAYLOAD_BYTES);
         for idx in 0..block_count {
             let start = 16 + idx * BLOCK_BYTES;
-            let block: &[u8; BLOCK_BYTES] = ciphertext[start..start + BLOCK_BYTES]
-                .try_into()
-                .unwrap();
+            let block: &[u8; BLOCK_BYTES] =
+                ciphertext[start..start + BLOCK_BYTES].try_into().unwrap();
             let pt = self
                 .decrypt_block(sk, block)
                 .map_err(|_| DqError::IntegrityFailure(idx))?;
@@ -849,8 +876,8 @@ fn read_u16_vec<R: Read>(r: &mut R, count: usize) -> Result<Vec<u16>, DqError> {
     let mut raw = vec![0u8; count * 2];
     r.read_exact(&mut raw)?;
     let mut out = Vec::with_capacity(count);
-    for chunk in raw.chunks_exact(2) {
-        out.push(u16::from_le_bytes([chunk[0], chunk[1]]));
+    for &chunk in raw.as_chunks::<2>().0 {
+        out.push(u16::from_le_bytes(chunk));
     }
     Ok(out)
 }
@@ -901,7 +928,11 @@ impl PublicKey {
         const_term.copy_from_slice(&read_u16_vec(r, N)?);
         let lin_term = read_u16_vec(r, N * N)?;
         let quad_term = read_u16_vec(r, N * PACKED_QUAD_PER_EQ)?;
-        Ok(Self { const_term, lin_term, quad_term })
+        Ok(Self {
+            const_term,
+            lin_term,
+            quad_term,
+        })
     }
 
     pub fn save_to_file<P: AsRef<Path>>(&self, path: P) -> Result<(), DqError> {
@@ -995,7 +1026,16 @@ impl PrivateKey {
         let f_vo = read_u16_vec(r, OIL * VINEGAR * OIL)?;
         let f_lin = read_u16_vec(r, OIL * N)?;
 
-        Ok(Self { s_inv, c_s, t_inv, c_t, f_v_quad, f_vv, f_vo, f_lin })
+        Ok(Self {
+            s_inv,
+            c_s,
+            t_inv,
+            c_t,
+            f_v_quad,
+            f_vv,
+            f_vo,
+            f_lin,
+        })
     }
 
     pub fn save_to_file<P: AsRef<Path>>(&self, path: P) -> Result<(), DqError> {
@@ -1011,7 +1051,11 @@ impl PrivateKey {
     }
 }
 
-pub fn save_keypair<P: AsRef<Path>>(pk: &PublicKey, sk: &PrivateKey, prefix: P) -> Result<(), DqError> {
+pub fn save_keypair<P: AsRef<Path>>(
+    pk: &PublicKey,
+    sk: &PrivateKey,
+    prefix: P,
+) -> Result<(), DqError> {
     let base = prefix.as_ref().to_string_lossy();
     pk.save_to_file(format!("{base}.gqpub"))?;
     sk.save_to_file(format!("{base}.gqpriv"))?;
@@ -1056,63 +1100,60 @@ mod tests {
     #[test]
     fn rfc8439_official_test_vectors() {
         let key: [u8; 32] = [
-            0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07,
-            0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f,
-            0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17,
-            0x18, 0x19, 0x1a, 0x1b, 0x1c, 0x1d, 0x1e, 0x1f,
+            0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d,
+            0x0e, 0x0f, 0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1a, 0x1b,
+            0x1c, 0x1d, 0x1e, 0x1f,
         ];
 
         // 1. RFC 8439 Section 2.3.2 (nonce[3] = 0x09)
         let nonce_232: [u8; 12] = [
-            0x00, 0x00, 0x00, 0x09,
-            0x00, 0x00, 0x00, 0x4a,
-            0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x09, 0x00, 0x00, 0x00, 0x4a, 0x00, 0x00, 0x00, 0x00,
         ];
         let expected_block: [u8; 64] = [
-            0x10, 0xf1, 0xe7, 0xe4, 0xd1, 0x3b, 0x59, 0x15,
-            0x50, 0x0f, 0xdd, 0x1f, 0xa3, 0x20, 0x71, 0xc4,
-            0xc7, 0xd1, 0xf4, 0xc7, 0x33, 0xc0, 0x68, 0x03,
-            0x04, 0x22, 0xaa, 0x9a, 0xc3, 0xd4, 0x6c, 0x4e,
-            0xd2, 0x82, 0x64, 0x46, 0x07, 0x9f, 0xaa, 0x09,
-            0x14, 0xc2, 0xd7, 0x05, 0xd9, 0x8b, 0x02, 0xa2,
-            0xb5, 0x12, 0x9c, 0xd1, 0xde, 0x16, 0x4e, 0xb9,
+            0x10, 0xf1, 0xe7, 0xe4, 0xd1, 0x3b, 0x59, 0x15, 0x50, 0x0f, 0xdd, 0x1f, 0xa3, 0x20,
+            0x71, 0xc4, 0xc7, 0xd1, 0xf4, 0xc7, 0x33, 0xc0, 0x68, 0x03, 0x04, 0x22, 0xaa, 0x9a,
+            0xc3, 0xd4, 0x6c, 0x4e, 0xd2, 0x82, 0x64, 0x46, 0x07, 0x9f, 0xaa, 0x09, 0x14, 0xc2,
+            0xd7, 0x05, 0xd9, 0x8b, 0x02, 0xa2, 0xb5, 0x12, 0x9c, 0xd1, 0xde, 0x16, 0x4e, 0xb9,
             0xcb, 0xd0, 0x83, 0xe8, 0xa2, 0x50, 0x3c, 0x4e,
         ];
 
         let mut rng = ChaCha20Rng::with_counter_and_nonce(&key, 1, &nonce_232);
         let mut actual_block = [0u8; 64];
         rng.fill_bytes(&mut actual_block);
-        assert_eq!(actual_block, expected_block, "RFC 8439 Section 2.3.2 keystream mismatch");
+        assert_eq!(
+            actual_block, expected_block,
+            "RFC 8439 Section 2.3.2 keystream mismatch"
+        );
 
         // 2. RFC 8439 Section 2.4.2 (nonce[3] = 0x00)
         let nonce_242: [u8; 12] = [
-            0x00, 0x00, 0x00, 0x00,
-            0x00, 0x00, 0x00, 0x4a,
-            0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x4a, 0x00, 0x00, 0x00, 0x00,
         ];
         let plaintext = b"Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it.";
         let expected_ciphertext: [u8; 114] = [
-            0x6e, 0x2e, 0x35, 0x9a, 0x25, 0x68, 0xf9, 0x80,
-            0x41, 0xba, 0x07, 0x28, 0xdd, 0x0d, 0x69, 0x81,
-            0xe9, 0x7e, 0x7a, 0xec, 0x1d, 0x43, 0x60, 0xc2,
-            0x0a, 0x27, 0xaf, 0xcc, 0xfd, 0x9f, 0xae, 0x0b,
-            0xf9, 0x1b, 0x65, 0xc5, 0x52, 0x47, 0x33, 0xab,
-            0x8f, 0x59, 0x3d, 0xab, 0xcd, 0x62, 0xb3, 0x57,
-            0x16, 0x39, 0xd6, 0x24, 0xe6, 0x51, 0x52, 0xab,
-            0x8f, 0x53, 0x0c, 0x35, 0x9f, 0x08, 0x61, 0xd8,
-            0x07, 0xca, 0x0d, 0xbf, 0x50, 0x0d, 0x6a, 0x61,
-            0x56, 0xa3, 0x8e, 0x08, 0x8a, 0x22, 0xb6, 0x5e,
-            0x52, 0xbc, 0x51, 0x4d, 0x16, 0xcc, 0xf8, 0x06,
-            0x81, 0x8c, 0xe9, 0x1a, 0xb7, 0x79, 0x37, 0x36,
-            0x5a, 0xf9, 0x0b, 0xbf, 0x74, 0xa3, 0x5b, 0xe6,
-            0xb4, 0x0b, 0x8e, 0xed, 0xf2, 0x78, 0x5e, 0x42,
+            0x6e, 0x2e, 0x35, 0x9a, 0x25, 0x68, 0xf9, 0x80, 0x41, 0xba, 0x07, 0x28, 0xdd, 0x0d,
+            0x69, 0x81, 0xe9, 0x7e, 0x7a, 0xec, 0x1d, 0x43, 0x60, 0xc2, 0x0a, 0x27, 0xaf, 0xcc,
+            0xfd, 0x9f, 0xae, 0x0b, 0xf9, 0x1b, 0x65, 0xc5, 0x52, 0x47, 0x33, 0xab, 0x8f, 0x59,
+            0x3d, 0xab, 0xcd, 0x62, 0xb3, 0x57, 0x16, 0x39, 0xd6, 0x24, 0xe6, 0x51, 0x52, 0xab,
+            0x8f, 0x53, 0x0c, 0x35, 0x9f, 0x08, 0x61, 0xd8, 0x07, 0xca, 0x0d, 0xbf, 0x50, 0x0d,
+            0x6a, 0x61, 0x56, 0xa3, 0x8e, 0x08, 0x8a, 0x22, 0xb6, 0x5e, 0x52, 0xbc, 0x51, 0x4d,
+            0x16, 0xcc, 0xf8, 0x06, 0x81, 0x8c, 0xe9, 0x1a, 0xb7, 0x79, 0x37, 0x36, 0x5a, 0xf9,
+            0x0b, 0xbf, 0x74, 0xa3, 0x5b, 0xe6, 0xb4, 0x0b, 0x8e, 0xed, 0xf2, 0x78, 0x5e, 0x42,
             0x87, 0x4d,
         ];
 
         let mut stream_rng = ChaCha20Rng::with_counter_and_nonce(&key, 1, &nonce_242);
         let mut ks = vec![0u8; plaintext.len()];
         stream_rng.fill_bytes(&mut ks);
-        let ciphertext: Vec<u8> = plaintext.iter().zip(ks.iter()).map(|(&p, &k)| p ^ k).collect();
-        assert_eq!(ciphertext.as_slice(), &expected_ciphertext[..], "RFC 8439 Section 2.4.2 ciphertext mismatch");
+        let ciphertext: Vec<u8> = plaintext
+            .iter()
+            .zip(ks.iter())
+            .map(|(&p, &k)| p ^ k)
+            .collect();
+        assert_eq!(
+            ciphertext.as_slice(),
+            &expected_ciphertext[..],
+            "RFC 8439 Section 2.4.2 ciphertext mismatch"
+        );
     }
 }
