@@ -3,7 +3,6 @@ use std::fmt;
 use std::fs::File;
 use std::io::{self, BufReader, BufWriter, Read, Write};
 use std::path::Path;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 // GQ-4096 v2.2 공식 파라미터: UOV 176:80 (총 256차원 * 16bit = 4096bit)
 pub const IRREDUCIBLE: u16 = 0x002B;
@@ -92,25 +91,24 @@ pub fn gf_inv_ct(a: u16) -> u16 {
     }
     res
 }
-
-// 2. OS 엔트로피 수집기 & Xoshiro256**
+// 2. OS 커널 CSPRNG 엔트로피 수집기 (Zero-Dependency: Linux/macOS/Windows 지원)
+#[cfg(windows)]
 fn os_random_bytes(out: &mut [u8]) {
-    if let Ok(mut f) = File::open("/dev/urandom") {
-        if f.read_exact(out).is_ok() {
-            return;
-        }
+    #[link(name = "advapi32")]
+    unsafe extern "system" {
+        // Windows 내장 커널 CSPRNG (RtlGenRandom / SystemFunction036)
+        #[link_name = "SystemFunction036"]
+        fn rtl_gen_random(random_buffer: *mut u8, random_buffer_length: u32) -> u8;
     }
-    let mut seed = [0u8; 32];
-    let t = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0x9E37_79B9_7F4A_7C15_1234_5678_9ABC_DEF0);
-    seed[..16].copy_from_slice(&t.to_le_bytes());
-    seed[16..24].copy_from_slice(&(out.as_ptr() as u64).to_le_bytes());
-    seed[24..32].copy_from_slice(&(std::process::id() as u64).to_le_bytes());
+    let ok = unsafe { rtl_gen_random(out.as_mut_ptr(), out.len() as u32) };
+    assert!(ok != 0, "Windows RtlGenRandom failed to provide OS entropy");
+}
 
-    let mut rng = ChaCha20Rng::from_seed(&seed);
-    rng.fill_bytes(out);
+#[cfg(not(windows))]
+fn os_random_bytes(out: &mut [u8]) {
+    let mut f = File::open("/dev/urandom").expect("Failed to open /dev/urandom");
+    f.read_exact(out)
+        .expect("Failed to read OS entropy from /dev/urandom");
 }
 
 struct ChaCha20Rng {

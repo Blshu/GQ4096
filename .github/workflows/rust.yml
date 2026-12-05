@@ -11,8 +11,12 @@ env:
 
 jobs:
   verify-and-build:
-    name: Build, RFC 8439 Vectors & Roundtrip Tests
-    runs-on: ubuntu-latest
+    name: ${{ matrix.os }} - RFC 8439 & Roundtrip Tests
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
 
     steps:
       - name: Checkout repository
